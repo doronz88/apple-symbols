@@ -66,6 +66,19 @@ kernel = RemoteKernelSymbols.for_kernelcache(client, "12121212-3434-5656-7878-90
 kernel = RemoteKernelSymbols.for_build(client, "iPhone17,3", "23E246", image_uuids)
 ```
 
+Those fetch the list of every image up front, and every function of an image the first time an
+address in it is looked up: megabytes to name a few frames. A `RemoteQuery` names all the frames of
+a report with one request instead. Run what names them twice: first with its `userland` and `kernel`,
+which name nothing and only note what they are asked, then with what `fetch()` gets for all of it.
+
+```python
+from apple_symbols.remote import RemoteQuery
+
+query = RemoteQuery(client, "iPhone17,3", "23E246")
+name_frames(report, query.userland, query.kernel)  # names nothing yet
+name_frames(report, *query.fetch())
+```
+
 Indexing a tree or a kernelcache takes a while, so the result is kept in
 `$XDG_CACHE_HOME/apple-symbols` (`~/.cache/apple-symbols` by default) and reused until the files
 change. Both `load()` methods take an `index_dir` to keep it elsewhere.
