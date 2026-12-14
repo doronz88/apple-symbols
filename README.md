@@ -3,7 +3,7 @@
 Turn addresses of Apple devices into symbol names, in pure Python:
 
 - **Userland**: against an Xcode `DeviceSupport` `Symbols` tree, which holds the dyld shared cache of a
-  device split into one Mach-O per image.
+  device split into one Mach-O per image, or against the cache itself as the device holds it.
 - **Kernel**: against a kernelcache. Released kernelcaches are stripped, so naming their functions
   takes [`ipsw`](https://github.com/blacktop/ipsw) and its
   [symbolication signatures](https://github.com/blacktop/symbolicator).
@@ -37,6 +37,24 @@ image = symbols.image_by_address(0x180012345)
 Apple ships some images of the shared cache with no local symbols at all. The functions of such an
 image which implement Objective-C methods are named after its Objective-C metadata instead, e.g.
 `-[APSigningAuthority setupWithCompletion:completion:]`; its other functions stay unnamed.
+
+Splitting a cache into such a tree takes Xcode. `SharedCacheSymbols` reads a cache which was not
+split instead (the main file, its sub caches and its `.symbols` file, as downloaded from a device),
+on any OS, and names the same functions. `load_device_symbols()` reads whichever of the two a tree holds:
+
+```python
+from pathlib import Path
+
+from apple_symbols import SharedCacheSymbols, load_device_symbols
+
+# The main file of the cache, or a directory holding it
+symbols = SharedCacheSymbols.load(Path("downloaded"))
+# The images of a tree, or its cache when it was not split
+symbols = load_device_symbols(root)
+```
+
+Only a cache which has a `.symbols` file next to it (iOS 15 and later) gets its local symbols read; the
+images of an older one are named by what they export.
 
 ```python
 from pathlib import Path
@@ -83,4 +101,5 @@ Indexing a tree or a kernelcache takes a while, so the result is kept in
 `$XDG_CACHE_HOME/apple-symbols` (`~/.cache/apple-symbols` by default) and reused until the files
 change. Both `load()` methods take an `index_dir` to keep it elsewhere.
 
-`apple_symbols.testing` builds minimal Mach-O files and filesets, for testing code which symbolicates.
+`apple_symbols.testing` builds minimal Mach-O files, filesets and shared caches, for testing code which
+symbolicates.

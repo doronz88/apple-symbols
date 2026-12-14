@@ -2,7 +2,7 @@
 
 import struct
 from dataclasses import dataclass, field
-from typing import Annotated, BinaryIO, Optional
+from typing import Annotated, Optional, Protocol
 
 from bytestruct import BinaryStruct, ByteReader, PaddedString, TruncatedDataError, u8, u16, u32, u64, uuid_t
 
@@ -118,6 +118,14 @@ NLIST_64 = struct.Struct("<IBBHQ")
 MAX_SYMBOL_LENGTH = 4096
 
 
+class Reader(Protocol):
+    """What the contents of a Mach-O are read from: a file, or anything read alike."""
+
+    def seek(self, offset: int, /) -> object: ...
+
+    def read(self, size: int, /) -> bytes: ...
+
+
 @dataclass(frozen=True)
 class Segment:
     """Where a segment is mapped and where the file keeps it."""
@@ -150,7 +158,7 @@ class MachO:
     fileset_entries: list[tuple[str, int]] = field(default_factory=list[tuple[str, int]])
 
 
-def parse_macho(fd: BinaryIO, offset: int = 0) -> Optional[MachO]:
+def parse_macho(fd: Reader, offset: int = 0) -> Optional[MachO]:
     """
     Parse the load commands of a thin 64-bit little-endian Mach-O, or `None` for anything else.
 
@@ -209,10 +217,14 @@ def _parse_load_commands(commands: ByteReader, ncmds: int) -> Optional[MachO]:
     return macho
 
 
-def read_symbols(fd: BinaryIO, macho: MachO, start: int, end: int) -> list[tuple[int, int]]:
+def read_symbols(fd: Reader, macho: MachO, start: int, end: int) -> list[tuple[int, int]]:
     """Get the address and string table offset of every symbol of `macho` within [start, end), sorted."""
     fd.seek(macho.symoff)
-    data = fd.read(macho.nsyms * NLIST_64.size)
+    return parse_symbols(fd.read(macho.nsyms * NLIST_64.size), start, end)
+
+
+def parse_symbols(data: bytes, start: int, end: int) -> list[tuple[int, int]]:
+    """Get the address and string table offset of every symbol of a symbol table within [start, end), sorted."""
     data = data[: len(data) - len(data) % NLIST_64.size]
     return sorted(
         (n_value, n_strx)
@@ -221,7 +233,7 @@ def read_symbols(fd: BinaryIO, macho: MachO, start: int, end: int) -> list[tuple
     )
 
 
-def read_symbol_name(fd: BinaryIO, offset: int) -> str:
+def read_symbol_name(fd: Reader, offset: int) -> str:
     """Read the symbol name at the given file offset of a string table."""
     fd.seek(offset)
     name = fd.read(MAX_SYMBOL_LENGTH).split(b"\x00", 1)[0].decode(errors="replace")

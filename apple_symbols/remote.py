@@ -14,7 +14,7 @@ from typing import Optional
 from symbolicator_server.client import SymbolicatorClient
 from symbolicator_server.models import FoundCacheFunctions, FunctionSymbol
 
-from apple_symbols.device_support import DRIVERKIT_PREFIX, SymbolImage
+from apple_symbols.images import DRIVERKIT_PREFIX, SymbolImage
 from apple_symbols.kernel import KernelImage
 
 # The server stores kernel addresses with bit 63 cleared
