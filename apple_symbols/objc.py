@@ -11,7 +11,7 @@ dyld walks to slide the cache, so each has to be decoded into the address it sta
 
 import struct
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable, Optional, Protocol
 
 from apple_symbols.macho import MachO
 
@@ -86,10 +86,18 @@ class ObjCMethod:
     is_class_method: bool
 
 
+class ByteSource(Protocol):
+    """Bytes read by slices of their offsets: `bytes`, or anything sliced alike."""
+
+    def __len__(self) -> int: ...
+
+    def __getitem__(self, key: slice, /) -> bytes: ...
+
+
 class ImageData:
     """The contents of an image, read by address."""
 
-    def __init__(self, macho: MachO, data: bytes) -> None:
+    def __init__(self, macho: MachO, data: ByteSource) -> None:
         self.macho = macho
         self.data = data
         self._segments = [segment for segment in macho.segments if segment.filesize and segment.name != "__LINKEDIT"]
@@ -174,7 +182,7 @@ class _MethodReader:
         offset = self.image.offset(address, METHOD_LIST_LIST_HEADER.size)
         if offset is None:
             return
-        entsize, count = METHOD_LIST_LIST_HEADER.unpack_from(self.image.data, offset)
+        entsize, count = METHOD_LIST_LIST_HEADER.unpack(self.image.data[offset : offset + METHOD_LIST_LIST_HEADER.size])
         if entsize != METHOD_LIST_LIST_ENTRY.size:
             return
         for index in range(count):
@@ -182,7 +190,7 @@ class _MethodReader:
             offset = self.image.offset(entry, entsize)
             if offset is None:
                 return
-            (packed,) = METHOD_LIST_LIST_ENTRY.unpack_from(self.image.data, offset)
+            (packed,) = METHOD_LIST_LIST_ENTRY.unpack(self.image.data[offset : offset + METHOD_LIST_LIST_ENTRY.size])
             # The lists of the categories of other images are theirs to name
             self.read_method_list(entry + (packed >> METHOD_LIST_LIST_OFFSET_SHIFT), class_address, 0, is_class_method)
 
@@ -190,7 +198,7 @@ class _MethodReader:
         offset = self.image.offset(address, METHOD_LIST_HEADER.size) if address else None
         if offset is None:
             return
-        flags, count = METHOD_LIST_HEADER.unpack_from(self.image.data, offset)
+        flags, count = METHOD_LIST_HEADER.unpack(self.image.data[offset : offset + METHOD_LIST_HEADER.size])
         relative = bool(flags & METHOD_LIST_RELATIVE)
         layout = RELATIVE_METHOD if relative else POINTER_METHOD
         if flags & METHOD_LIST_ENTSIZE_MASK != layout.size:

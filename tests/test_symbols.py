@@ -2,18 +2,23 @@ import io
 import json
 import struct
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import pytest
 
 from apple_symbols import (
     DeviceSupportSymbols,
+    ImageSymbols,
     KernelSymbols,
+    SharedCacheSymbols,
     device_support,
     find_device_support_symbols,
+    find_shared_cache,
     get_device_support_path,
     kernel,
+    load_device_symbols,
 )
 from apple_symbols.macho import (
     LC_FUNCTION_STARTS,
@@ -31,7 +36,7 @@ from apple_symbols.macho import (
     UuidCommand,
     parse_macho,
 )
-from apple_symbols.testing import build_fileset, build_macho
+from apple_symbols.testing import build_fileset, build_macho, build_shared_cache
 
 SHARED_CACHE_BASE = 0x180000000
 KERNEL_UUID = "12121212-3434-5656-7878-909090909090"
@@ -45,6 +50,7 @@ LIBFOO_VMADDR = SHARED_CACHE_BASE + 0x10000
 DYLD_UUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 APP_UUID = "99999999-8888-7777-6666-555555555555"
 DRIVERKIT_UUID = "d0d0d0d0-1111-2222-3333-444444444444"
+CACHE_NAME = "dyld_shared_cache_arm64e"
 
 
 @pytest.fixture
@@ -357,14 +363,32 @@ def _relative_method_list(data: _Segment, flags: int, methods: list[tuple[int, i
     return address
 
 
-@pytest.fixture(params=[_encode_cache_offset, _encode_address])
-def objc_symbols(request: pytest.FixtureRequest, tmp_path: Path) -> DeviceSupportSymbols:
+def _cache_of_tree(root: Path, cache: Path, local_symbols: Optional[dict[str, dict[str, int]]] = None) -> Path:
+    """Build the shared cache a tree was split out of: its images which have an address, but DriverKit's."""
+    images: dict[str, bytes] = {}
+    for file in sorted(root.rglob("*")):
+        path = "/" + file.relative_to(root).as_posix()
+        if not file.is_file() or path.startswith("/System/DriverKit/"):
+            continue
+        with open(file, "rb") as fd:
+            macho = parse_macho(fd)
+        if macho is not None and macho.vmaddr:
+            images[path] = file.read_bytes()
+    cache.parent.mkdir(parents=True)
+    build_shared_cache(cache, SHARED_CACHE_BASE, images, local_symbols)
+    return cache
+
+
+@pytest.fixture(params=[(encode, cache) for encode in (_encode_cache_offset, _encode_address) for cache in (0, 1)])
+def objc_symbols(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[ImageSymbols]:
     """
-    A tree whose `libfoo.dylib` names none of its functions but `foo`, leaving its methods to its metadata.
+    A tree whose `libfoo.dylib` names none of its functions but `foo`, leaving its methods to its metadata,
+    and the shared cache it was split out of.
 
     Its pointers are encoded as each kind of cache does.
     """
-    encode: Encoder = request.param
+    encode: Encoder
+    encode, as_cache = request.param
     root = tmp_path / "Symbols"
     (root / "usr/lib").mkdir(parents=True)
 
@@ -430,10 +454,16 @@ def objc_symbols(request: pytest.FixtureRequest, tmp_path: Path) -> DeviceSuppor
             {},
         )
     )
-    return DeviceSupportSymbols.load(root, tmp_path / "index")
+    if not as_cache:
+        yield DeviceSupportSymbols.load(root, tmp_path / "index")
+        return
+    symbols = SharedCacheSymbols.load(_cache_of_tree(root, tmp_path / "cache" / CACHE_NAME))
+    yield symbols
+    # Windows does not delete a file which is mapped
+    symbols.close()
 
 
-def test_symbolicate_objc_methods_of_a_stripped_image(objc_symbols: DeviceSupportSymbols) -> None:
+def test_symbolicate_objc_methods_of_a_stripped_image(objc_symbols: ImageSymbols) -> None:
     image = objc_symbols.image_by_uuid(LIBFOO_UUID)
     assert image is not None
     assert objc_symbols.symbolicate(image, OBJC_TEXT + 0x14) == ("foo", 4)
@@ -475,3 +505,87 @@ def test_symbols_index_of_an_older_version_is_replaced(symbols_root: Path, tmp_p
     index_file.write_text(json.dumps(index))
     assert len(DeviceSupportSymbols.load(symbols_root, index_dir).images) == 2
     assert json.loads(index_file.read_text())["version"] == device_support.INDEX_VERSION
+
+
+@pytest.fixture
+def cache_symbols(symbols_root: Path, tmp_path: Path) -> Iterator[SharedCacheSymbols]:
+    """The shared cache the tree was split out of, in the directory of a device, with a local symbol of libfoo."""
+    directory = tmp_path / "downloaded/System/Library/Caches/com.apple.dyld"
+    _cache_of_tree(symbols_root, directory / CACHE_NAME, {"/usr/lib/libfoo.dylib": {"_local": LIBFOO_VMADDR + 0x300}})
+    # Neither the cache of DriverKit nor a file which only has the name of one is it
+    driverkit = tmp_path / "downloaded/System/DriverKit/System/Library/dyld"
+    driverkit.mkdir(parents=True)
+    (driverkit / CACHE_NAME).write_bytes((directory / CACHE_NAME).read_bytes())
+    (directory / f"{CACHE_NAME}.map").write_text("not a cache")
+    symbols = SharedCacheSymbols.load(tmp_path / "downloaded")
+    yield symbols
+    symbols.close()
+
+
+def test_shared_cache_lists_its_images(cache_symbols: SharedCacheSymbols, tmp_path: Path) -> None:
+    assert find_shared_cache(tmp_path / "downloaded") == cache_symbols.cache
+    assert [(image.path, image.uuid, image.vmaddr, image.vmsize) for image in cache_symbols.images] == [
+        ("/usr/lib/libfoo.dylib", LIBFOO_UUID, LIBFOO_VMADDR, 0x1000)
+    ]
+    assert cache_symbols.has_shared_cache_images
+    assert cache_symbols.shared_cache_base == SHARED_CACHE_BASE
+    image = cache_symbols.image_by_address(LIBFOO_VMADDR + 0x123)
+    assert image is not None
+    assert cache_symbols.image_by_uuid(LIBFOO_UUID.upper()) is image
+    assert cache_symbols.image_by_address(LIBFOO_VMADDR + 0x1000) is None
+
+
+def test_symbolicate_from_a_shared_cache(cache_symbols: SharedCacheSymbols) -> None:
+    image = cache_symbols.image_by_uuid(LIBFOO_UUID)
+    assert image is not None
+    # The symbols the image exports, which its own symbol table holds
+    assert cache_symbols.symbolicate(image, LIBFOO_VMADDR + 0x1FC) == ("foo", 0xFC)
+    assert cache_symbols.symbolicate(image, LIBFOO_VMADDR + 0x210) == ("bar", 0x10)
+    assert cache_symbols.symbolicate(image, LIBFOO_VMADDR + 0x80) is None
+    # A local symbol, which only the symbols file holds: the tree had no name for this function
+    assert cache_symbols.symbolicate(image, LIBFOO_VMADDR + 0x310) == ("local", 0x10)
+
+
+def test_shared_cache_without_a_symbols_file(cache_symbols: SharedCacheSymbols, tmp_path: Path) -> None:
+    cache = cache_symbols.cache
+    cache_symbols.close()
+    cache.with_name(f"{CACHE_NAME}.symbols").unlink()
+    symbols = SharedCacheSymbols.load(cache)
+    try:
+        image = symbols.image_by_uuid(LIBFOO_UUID)
+        assert image is not None
+        assert symbols.symbolicate(image, LIBFOO_VMADDR + 0x210) == ("bar", 0x10)
+        assert symbols.symbolicate(image, LIBFOO_VMADDR + 0x310) is None
+    finally:
+        symbols.close()
+
+
+def test_not_a_shared_cache(tmp_path: Path) -> None:
+    assert find_shared_cache(tmp_path) is None
+    with pytest.raises(ValueError, match="no dyld shared cache"):
+        SharedCacheSymbols.load(tmp_path)
+    (tmp_path / CACHE_NAME).write_bytes(b"not a cache")
+    with pytest.raises(ValueError, match="is not a dyld shared cache"):
+        SharedCacheSymbols.load(tmp_path)
+
+
+def test_a_tree_whose_cache_was_not_split_is_read_from_the_cache(
+    cache_symbols: SharedCacheSymbols, tmp_path: Path
+) -> None:
+    symbols = load_device_symbols(tmp_path / "downloaded", tmp_path / "index")
+    assert isinstance(symbols, SharedCacheSymbols)
+    try:
+        image = symbols.image_by_address(LIBFOO_VMADDR + 0x310)
+        assert image is not None
+        assert symbols.symbolicate(image, LIBFOO_VMADDR + 0x310) == ("local", 0x10)
+    finally:
+        symbols.close()
+
+
+def test_load_device_symbols_of_a_split_tree(symbols_root: Path, tmp_path: Path) -> None:
+    assert isinstance(load_device_symbols(symbols_root, tmp_path / "index"), DeviceSupportSymbols)
+    # Neither images of a cache nor a cache: whatever else the tree holds
+    (symbols_root / "usr/lib/libfoo.dylib").unlink()
+    symbols = load_device_symbols(symbols_root, tmp_path / "other-index")
+    assert isinstance(symbols, DeviceSupportSymbols)
+    assert [image.uuid for image in symbols.images] == [DYLD_UUID]

@@ -2,7 +2,7 @@
 
 from typing import Optional, Protocol
 
-from apple_symbols.device_support import SymbolImage
+from apple_symbols.images import SymbolImage
 from apple_symbols.kernel import KernelImage
 
 
