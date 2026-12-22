@@ -38,6 +38,11 @@ Apple ships some images of the shared cache with no local symbols at all. The fu
 image which implement Objective-C methods are named after its Objective-C metadata instead, e.g.
 `-[APSigningAuthority setupWithCompletion:completion:]`; its other functions stay unnamed.
 
+C++ names are demangled (`Foo::bar(int)`, not `_ZN3Foo3barEi`), by everything here which names an address.
+Set `APPLE_SYMBOLS_DEMANGLE=0` in the environment to get them as the symbol tables hold them. `demangle()`
+does the same to a name from elsewhere. macOS and Linux do it with their C++ runtime. Windows
+uses a pure Python demangler, which leaves some names mangled.
+
 Splitting a cache into such a tree takes Xcode. `SharedCacheSymbols` reads a cache which was not
 split instead (the main file, its sub caches and its `.symbols` file, as downloaded from a device),
 on any OS, and names the same functions. `load_device_symbols()` reads whichever of the two a tree holds:

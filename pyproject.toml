@@ -23,11 +23,16 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3 :: Only",
 ]
-dependencies = ["bytestruct>=0.2.0"]
+dependencies = [
+    "bytestruct>=0.2.0",
+    # Demangles C++ names on a host whose C++ runtime cannot (Windows, a minimal Linux). It is pure Python, so
+    # that it installs anywhere: a compiled one would fail the installation wherever it has no wheel.
+    "itanium-demangler>=1.1; sys_platform != 'darwin'",
+]
 dynamic = ["version"]
 
 [project.optional-dependencies]
-test = ["pytest", "symbolicator-server>=0.6.0"]
+test = ["pytest", "itanium-demangler>=1.1", "symbolicator-server>=0.6.0"]
 remote = ["symbolicator-server>=0.6.0"]
 
 [project.urls]

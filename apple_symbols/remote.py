@@ -14,6 +14,7 @@ from typing import Optional
 from symbolicator_server.client import SymbolicatorClient
 from symbolicator_server.models import FoundCacheFunctions, FunctionSymbol
 
+from apple_symbols._demangle import demangle
 from apple_symbols.images import DRIVERKIT_PREFIX, SymbolImage
 from apple_symbols.kernel import KernelImage
 
@@ -52,7 +53,7 @@ class _FunctionTable:
         name = self.names[index]
         if name is None:
             return None
-        return name, address - self.starts[index]
+        return demangle(name), address - self.starts[index]
 
 
 def _answer(
@@ -64,7 +65,7 @@ def _answer(
     name = function.name
     if strip_underscore and name.startswith("_"):
         name = name[1:]
-    return name, address - function.start
+    return demangle(name), address - function.start
 
 
 class RemoteDeviceSymbols:

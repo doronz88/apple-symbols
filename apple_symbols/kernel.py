@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 from typing import Optional, Union
 
 from apple_symbols._cache import default_cache_dir
+from apple_symbols._demangle import demangle
 from apple_symbols.device_support import fingerprint
 from apple_symbols.macho import MH_MAGIC_64, parse_function_starts, parse_macho, read_symbol_name, read_symbols
 
@@ -188,4 +189,4 @@ class KernelSymbols:
         function = bisect.bisect_right(self._function_starts, address) - 1
         if function >= 0 and self._function_starts[function] > symbol_address:
             return None
-        return self._names[index], address - symbol_address
+        return demangle(self._names[index]), address - symbol_address

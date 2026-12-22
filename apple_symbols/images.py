@@ -14,6 +14,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Optional
 
+from apple_symbols._demangle import demangle
 from apple_symbols.macho import MachO, Reader, parse_function_starts, parse_macho, read_symbol_name, read_symbols
 from apple_symbols.objc import (
     CLASS_DATA,
@@ -189,7 +190,7 @@ class ImageSymbols(ABC):
             return None
         if not name:
             return None
-        return name, address - symbol_address
+        return demangle(name), address - symbol_address
 
     def _symbolicate_objc_method(
         self, image: SymbolImage, address: int, function_start: Optional[int]
