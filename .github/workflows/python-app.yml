@@ -45,6 +45,41 @@ jobs:
       - name: Test
         run: python -m pytest
 
+  # Hosts a compiled dependency tends to have no wheel for: the package must install and demangle there too
+  platforms:
+    if: '! github.event.pull_request.draft'
+    name: platforms (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux arm64, os: ubuntu-24.04-arm, python: "3.9" }
+          - { name: Linux free-threaded, os: ubuntu-latest, python: "3.14t" }
+          - { name: Alpine without a C++ runtime, os: ubuntu-latest, container: "python:3.13-alpine" }
+          - { name: Windows arm64, os: windows-11-arm, python: "3.13" }
+          - { name: Windows 32-bit, os: windows-latest, python: "3.13", architecture: x86 }
+          - { name: Windows free-threaded, os: windows-latest, python: "3.14t" }
+          - { name: Windows PyPy, os: windows-latest, python: "pypy3.11" }
+    steps:
+      - if: matrix.container
+        run: apk add git
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: matrix.python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.architecture }}
+      - name: Trust the checkout, which another user owns in a container
+        run: git config --global --add safe.directory "*"
+      - name: Install without building any dependency
+        run: python -m pip install --only-binary ":all:" --no-binary apple-symbols .
+      - name: Demangle
+        run: python -c "from apple_symbols import demangle as d; name = d('_ZN3Foo3barEi'); print(name); assert name == 'Foo::bar(int)'"
+
   pyright:
     if: '! github.event.pull_request.draft'
     runs-on: ubuntu-latest
